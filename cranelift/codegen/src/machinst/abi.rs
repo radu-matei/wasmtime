@@ -1548,6 +1548,11 @@ impl<M: ABIMachineSpec> Callee<M> {
         &self.sized_stackslots
     }
 
+    /// The keys of all sized stack slots for debuginfo purposes.
+    pub fn sized_stackslot_keys(&self) -> &SecondaryMap<StackSlot, Option<StackSlotKey>> {
+        &self.sized_stackslot_keys
+    }
+
     /// The offsets of all dynamic stack slots (not spill slots) for debuginfo purposes.
     pub fn dynamic_stackslot_offsets(&self) -> &PrimaryMap<DynamicStackSlot, u32> {
         &self.dynamic_stackslots

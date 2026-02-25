@@ -216,6 +216,16 @@ pub struct FuncEnvironment<'module_environment> {
     /// The stack-slot used for exposing Wasm state via debug
     /// instrumentation, if any, and the builder containing its metadata.
     pub(crate) state_slot: Option<(ir::StackSlot, FrameStateSlotBuilder)>,
+
+    /// Stack slot for pinning Wasm local values when native debug info is
+    /// enabled. Stores to this slot at function exits keep the register
+    /// allocator from discarding local values that are needed for DWARF
+    /// location expressions.
+    debug_locals_slot: Option<ir::StackSlot>,
+
+    /// Total number of Wasm locals (parameters + declared locals) for
+    /// debug local pinning.
+    num_wasm_locals: u32,
 }
 
 impl<'module_environment> FuncEnvironment<'module_environment> {
@@ -277,6 +287,9 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
             stack_switching_values_buffer: None,
 
             state_slot: None,
+
+            debug_locals_slot: None,
+            num_wasm_locals: 0,
         }
     }
 
@@ -1236,6 +1249,64 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
                 ));
 
             self.state_slot = Some((slot, frame_builder));
+        }
+    }
+
+    /// Sentinel in the high 32 bits of the StackSlotKey that marks a
+    /// slot as holding pinned Wasm locals for native DWARF debug info.
+    /// The low 32 bits encode the number of locals. Each local `i`
+    /// occupies bytes `[i*16 .. (i+1)*16)` in the slot, and the
+    /// vmctx pointer is stored at `[num_locals*16 .. (num_locals+1)*16)`.
+    pub(crate) const DEBUG_LOCALS_KEY_SENTINEL: u64 = 0xDEBF_DEAD_0000_0000;
+
+    /// Create a stack slot for pinning Wasm local values when native debug
+    /// info is enabled. On every `local.set`/`local.tee` (and at
+    /// initialization), the value is stored to this slot so that DWARF
+    /// location expressions can always find it at a known stack offset.
+    /// An extra 16-byte entry at the end holds the vmctx pointer (frame
+    /// base), which is needed to dereference Wasm linear memory.
+    pub(crate) fn create_debug_locals_slot(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        num_locals: u32,
+    ) {
+        if !self.tunables.debug_native || num_locals == 0 {
+            return;
+        }
+        self.num_wasm_locals = num_locals;
+        let slot_size = (num_locals + 1) * 16;
+        let key = ir::StackSlotKey::new(Self::DEBUG_LOCALS_KEY_SENTINEL | num_locals as u64);
+        let slot = builder.create_sized_stack_slot(ir::StackSlotData::new_with_key(
+            ir::StackSlotKind::ExplicitSlot,
+            slot_size,
+            0,
+            key,
+        ));
+        self.debug_locals_slot = Some(slot);
+    }
+
+    /// Store a value for a local in the debug locals slot, if present.
+    pub(crate) fn debug_locals_slot_local_set(
+        &self,
+        builder: &mut FunctionBuilder,
+        local: u32,
+        value: ir::Value,
+    ) {
+        if let Some(slot) = self.debug_locals_slot {
+            let offset = (local as i32) * 16;
+            builder.ins().stack_store(value, slot, offset);
+        }
+    }
+
+    /// Store the vmctx pointer in the debug locals slot (after all locals).
+    pub(crate) fn debug_locals_slot_store_vmctx(
+        &mut self,
+        builder: &mut FunctionBuilder,
+    ) {
+        if let Some(slot) = self.debug_locals_slot {
+            let vmctx = self.vmctx_val(&mut builder.cursor());
+            let offset = (self.num_wasm_locals as i32) * 16;
+            builder.ins().stack_store(vmctx, slot, offset);
         }
     }
 

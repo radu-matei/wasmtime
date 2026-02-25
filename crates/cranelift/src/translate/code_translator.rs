@@ -164,6 +164,7 @@ pub fn translate_operator(
             let label = ValueLabel::from_u32(*local_index);
             builder.set_val_label(val, label);
             environ.state_slot_local_set(builder, *local_index, val);
+            environ.debug_locals_slot_local_set(builder, *local_index, val);
         }
         Operator::LocalTee { local_index } => {
             let mut val = environ.stacks.peek1();
@@ -178,6 +179,7 @@ pub fn translate_operator(
             let label = ValueLabel::from_u32(*local_index);
             builder.set_val_label(val, label);
             environ.state_slot_local_set(builder, *local_index, val);
+            environ.debug_locals_slot_local_set(builder, *local_index, val);
         }
         /********************************** Globals ****************************************
          *  `get_global` and `set_global` are handled by the environment.
