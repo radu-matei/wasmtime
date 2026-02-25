@@ -1322,15 +1322,16 @@ impl<I: VCodeInst> VCode<I> {
     }
 
     /// If a sized stack slot is marked with the debug-locals sentinel
-    /// key, add a full-body `ValueLocRange` for each Wasm local so
-    /// that DWARF expressions can always find the value at a known
-    /// CFA-relative offset.
+    /// key, add a full-body `ValueLocRange` for each Wasm local (and
+    /// for the vmctx pointer stored after all locals) so that DWARF
+    /// expressions can always find values at known CFA-relative offsets.
     fn add_debug_locals_slot_ranges(
         &self,
         value_labels_ranges: &mut ValueLabelsRanges,
         func_body_len: u32,
     ) {
         const DEBUG_LOCALS_KEY_SENTINEL: u64 = 0xDEBF_DEAD_0000_0000;
+        const VMCTX_LABEL: u32 = 0xffff_fffe;
         let offsets = self.abi.sized_stackslot_offsets();
         let keys = self.abi.sized_stackslot_keys();
         for (slot, slot_offset) in offsets {
@@ -1363,6 +1364,21 @@ impl<I: VCodeInst> VCode<I> {
                     end: func_body_len,
                 });
             }
+
+            // Also add a synthetic range for vmctx (frame base / memory
+            // deref), stored at offset num_locals * 16 in the slot.
+            let vmctx_label = ValueLabel::from_u32(VMCTX_LABEL);
+            let vmctx_offset = (num_locals as i64) * 16;
+            let vmctx_cfa = cfa_to_slot_base + vmctx_offset;
+            let vmctx_loc = LabelValueLoc::CFAOffset(vmctx_cfa);
+            let ranges = value_labels_ranges
+                .entry(vmctx_label)
+                .or_insert_with(|| vec![]);
+            ranges.push(ValueLocRange {
+                loc: vmctx_loc,
+                start: 0,
+                end: func_body_len,
+            });
         }
     }
 

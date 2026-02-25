@@ -96,6 +96,7 @@ impl FuncTranslator {
             let val = builder.use_var(Variable::from_u32(i));
             environ.debug_locals_slot_local_set(&mut builder, i, val);
         }
+        environ.debug_locals_slot_store_vmctx(&mut builder);
         parse_function_body(validator, reader, &mut builder, environ)?;
 
         builder.finalize();
