@@ -11,7 +11,7 @@ use crate::translate::translation_utils::get_vmctx_value_label;
 use cranelift_codegen::entity::EntityRef;
 use cranelift_codegen::ir::{self, Block, InstBuilder, ValueLabel};
 use cranelift_codegen::timing;
-use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use wasmparser::{BinaryReader, FuncValidator, FunctionBody, OperatorsReader, WasmModuleResources};
 use wasmtime_environ::{TypeConvert, WasmResult};
 
@@ -89,7 +89,13 @@ impl FuncTranslator {
             .stacks
             .initialize(&builder.func.signature, exit_block);
 
-        parse_local_decls(&mut reader, &mut builder, num_params, environ, validator)?;
+        let total_locals =
+            parse_local_decls(&mut reader, &mut builder, num_params, environ, validator)?;
+        environ.create_debug_locals_slot(&mut builder, total_locals as u32);
+        for i in 0..total_locals as u32 {
+            let val = builder.use_var(Variable::from_u32(i));
+            environ.debug_locals_slot_local_set(&mut builder, i, val);
+        }
         parse_function_body(validator, reader, &mut builder, environ)?;
 
         builder.finalize();
@@ -145,7 +151,7 @@ fn parse_local_decls(
     num_params: usize,
     environ: &mut FuncEnvironment<'_>,
     validator: &mut FuncValidator<impl WasmModuleResources>,
-) -> WasmResult<()> {
+) -> WasmResult<usize> {
     let mut next_local = num_params;
     let local_count = reader.read_var_u32()?;
 
@@ -158,7 +164,7 @@ fn parse_local_decls(
         declare_locals(builder, count, ty, &mut next_local, environ)?;
     }
 
-    Ok(())
+    Ok(next_local)
 }
 
 /// Declare `count` local variables of the same type, starting from `next_local`.

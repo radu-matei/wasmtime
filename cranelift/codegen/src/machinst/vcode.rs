@@ -1234,15 +1234,23 @@ impl<I: VCodeInst> VCode<I> {
         inst_offsets: &[CodeOffset],
         func_body_len: u32,
     ) -> ValueLabelsRanges {
+        let mut value_labels_ranges: ValueLabelsRanges = HashMap::new();
+
+        // Add synthetic full-body entries from the debug-locals stack
+        // slot before processing regalloc2 output so that the
+        // regalloc2-based (narrower but potentially register-based)
+        // entries are appended after and can take precedence in the
+        // DWARF transform's range intersection logic.
+        self.add_debug_locals_slot_ranges(&mut value_labels_ranges, func_body_len);
+
         if self.debug_value_labels.is_empty() {
-            return ValueLabelsRanges::default();
+            return value_labels_ranges;
         }
 
         if trace_log_enabled!() {
             self.log_value_labels_ranges(regalloc, inst_offsets);
         }
 
-        let mut value_labels_ranges: ValueLabelsRanges = HashMap::new();
         for &(label, from, to, alloc) in &regalloc.debug_locations {
             let label = ValueLabel::from_u32(label);
             let ranges = value_labels_ranges.entry(label).or_insert_with(|| vec![]);
@@ -1311,6 +1319,51 @@ impl<I: VCodeInst> VCode<I> {
         }
 
         value_labels_ranges
+    }
+
+    /// If a sized stack slot is marked with the debug-locals sentinel
+    /// key, add a full-body `ValueLocRange` for each Wasm local so
+    /// that DWARF expressions can always find the value at a known
+    /// CFA-relative offset.
+    fn add_debug_locals_slot_ranges(
+        &self,
+        value_labels_ranges: &mut ValueLabelsRanges,
+        func_body_len: u32,
+    ) {
+        const DEBUG_LOCALS_KEY_SENTINEL: u64 = 0xDEBF_DEAD_0000_0000;
+        let offsets = self.abi.sized_stackslot_offsets();
+        let keys = self.abi.sized_stackslot_keys();
+        for (slot, slot_offset) in offsets {
+            let Some(key) = keys[slot] else { continue };
+            let bits = key.bits();
+            if bits & 0xFFFF_FFFF_0000_0000 != DEBUG_LOCALS_KEY_SENTINEL {
+                continue;
+            }
+            let num_locals = (bits & 0xFFFF_FFFF) as u32;
+            let slot_base = *slot_offset as i64;
+            let slot_base_to_caller_sp =
+                self.abi.slot_base_to_caller_sp_offset() as i64;
+            let caller_sp_to_cfa =
+                crate::isa::unwind::systemv::caller_sp_to_cfa_offset() as i64;
+            let cfa_to_slot_base =
+                -(slot_base_to_caller_sp + caller_sp_to_cfa) + slot_base;
+
+            for i in 0..num_locals {
+                let label = ValueLabel::from_u32(i);
+                let per_local_offset = (i as i64) * 16;
+                let cfa_offset = cfa_to_slot_base + per_local_offset;
+                let loc = LabelValueLoc::CFAOffset(cfa_offset);
+
+                let ranges = value_labels_ranges
+                    .entry(label)
+                    .or_insert_with(|| vec![]);
+                ranges.push(ValueLocRange {
+                    loc,
+                    start: 0,
+                    end: func_body_len,
+                });
+            }
+        }
     }
 
     fn log_value_labels_ranges(&self, regalloc: &regalloc2::Output, inst_offsets: &[CodeOffset]) {
